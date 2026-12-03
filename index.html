@@ -217,9 +217,9 @@ summary{cursor:pointer;font-weight:600}
    ============================================================ */
 const CONFIG = {
   studyId: "RC-NPAH",
-  instrumentVersion: "v3",        // v3 = EFL placement test added as Part 1
+  instrumentVersion: "v4",        // v4 = EFL placement test moved to LAST (was Part 1 in v3)
   // Earlier versions' saved-session keys: unsent answers left in a browser under these keys are still sent.
-  legacyVersions: ["v2"],
+  legacyVersions: ["v2", "v3"],
   // Google Apps Script web-app URL (ends in /exec). Leave empty to test without saving online.
   dataEndpoint: "https://script.google.com/macros/s/AKfycbzCj63O765B67J_3xcwzSxcjIQVzaEaemEmWMLJ5YfGlJHy-GHjLx1T_Mbw3oQdn8Cv/exec",
   // Must match TOKEN in Code.gs.
@@ -508,8 +508,8 @@ const PT_BY_UID = {}; PT.forEach(p => PT_BY_UID[p.uid] = p);
 const ptOn = group => !!CONFIG.includePlacementTest && CONFIG.placementGroups.indexOf(group) >= 0;
 const ptCefr = score => { let lv = "A1"; PT_BANDS.forEach(b => { if (score >= b[0]) lv = b[1]; }); return lv; };
 
-// Task order depends on the group: the placement test comes first for the groups listed in placementGroups.
-function partsFor(group){ return (ptOn(group) ? ["PT"] : []).concat(["SCT","GJT"]).concat(CONFIG.includeFrameControl ? ["FRAME"] : []); }
+// Task order depends on the group: the placement test comes LAST for the groups listed in placementGroups.
+function partsFor(group){ return ["SCT","GJT"].concat(CONFIG.includeFrameControl ? ["FRAME"] : []).concat(ptOn(group) ? ["PT"] : []); }
 function partNo(part){ return partsFor(S ? S.group : "").indexOf(part) + 1; }
 const RATE = {
   GJT:   {seq:GJT_SEQ,   screen:"gjt_item",   review:"gjt_review", next:null},
@@ -760,7 +760,7 @@ function computeFlags(st){
   const attnR = attn && catchOn(attn) ? st.resp[attn.uid] : null;
   const attnPass = attnR && attnR.value != null ? catchPass(attn, attnR.value) : "";
   const inserted = SCT_ACTIVE.filter(it => { const r = st.resp[it.uid]; return r && ((r.max_insert || 0) >= CONFIG.insertFlagChars || (r.non_typed || 0) > 0 || (r.silent_changes || 0) > 0); }).length;
-  const firstStart = st.times.pt_start || st.times.sct_start;
+  const firstStart = st.times.sct_start || st.times.pt_start;
   const t0 = firstStart ? Date.parse(firstStart) : null;
   const t1 = st.times.finish ? Date.parse(st.times.finish) : (st.times.gjt_end ? Date.parse(st.times.gjt_end) : null);
   const totalMin = (t0 && t1) ? Math.round((t1 - t0) / 6000) / 10 : "";
@@ -1085,7 +1085,7 @@ const SCREENS = {
   consent(){
     const withPt = ptOn(S.group);
     const partsText = withPt
-      ? '<p>The study has three parts. In Part 1 you will answer multiple-choice questions from an English placement test. In Part 2 you will combine pairs of short sentences into one sentence. In Part 3 you will read sentences and rate how correct they are. The study takes ' + esc(CONFIG.durationTextEFL || CONFIG.durationText) + '.</p>'
+      ? '<p>The study has three parts. In Part 1 you will combine pairs of short sentences into one sentence. In Part 2 you will read sentences and rate how correct they are. In Part 3 you will answer multiple-choice questions from an English placement test. The study takes ' + esc(CONFIG.durationTextEFL || CONFIG.durationText) + '.</p>'
       : '<p>The study has two parts. In Part 1 you will combine pairs of short sentences into one sentence. In Part 2 you will read sentences and rate how correct they are. The study takes ' + esc(CONFIG.durationText) + '.</p>';
     const idNote = withPt
       ? '<div class="note"><strong>We do not collect your name.</strong> You will create your own Participant ID (for example, <em>BlueTiger27</em>). Please do not use your real name, and keep this ID: you will need it if you want your data deleted.' +
@@ -1485,7 +1485,7 @@ const ACTIONS = {
         study_abroad: val("study_abroad"), abroad_months: val("study_abroad") === "Yes" ? val("abroad_months") : "",
         apogee_code: val("apogee_code"), email: val("email")});
     }
-    go(ptOn(S.group) ? "pt_intro" : "sct_intro");
+    go("sct_intro");
   },
 
   pt_start: () => { if (!S.times.pt_start) S.times.pt_start = nowIso(); go("pt_item", 0); },
@@ -1526,7 +1526,7 @@ const ACTIONS = {
     S.submitted.PT = true; S.times.pt_end = nowIso();
     PT.forEach(it => enqueueItem(it.uid));
     enqueueSession(); save(); flush();
-    go("pt_break");
+    go("finish"); runFinish();
   },
 
   sct_start: () => { if (!S.times.sct_start) S.times.sct_start = nowIso(); go("sct_item", 0); },
@@ -1584,6 +1584,7 @@ const ACTIONS = {
     if (S.idx < cfg.seq.length - 1) return go(cfg.screen, S.idx + 1);
     if (cfg.review) return go(cfg.review);
     S.submitted.FRAME = true; S.times.frame_end = nowIso();
+    if (ptOn(S.group)) return go("pt_intro");
     go("finish"); runFinish();
   },
   gjt_review_rate: b => {
@@ -1605,6 +1606,7 @@ const ACTIONS = {
     GJT_ACTIVE.forEach(it => enqueueItem(it.uid));
     save(); flush();
     if (CONFIG.includeFrameControl) return go("frame_intro");
+    if (ptOn(S.group)) return go("pt_intro");
     go("finish"); runFinish();
   },
 
@@ -1687,8 +1689,9 @@ function selfCheck(){
   const add = (label, pass, detail) => out.push({label:label, pass:!!pass, detail:detail || ""});
   const count = (arr, f) => arr.filter(f).length;
   CONFIG.groups.forEach(g => {
-    const p = partsFor(g), want = (ptOn(g) ? "PT>" : "") + "SCT>GJT";
-    add("Task order for " + g, p.slice(0, want.split(">").length).join(">") === want, p.join(" > "));
+    const p = partsFor(g).filter(x => x !== "FRAME");
+    const want = "SCT>GJT" + (ptOn(g) ? ">PT" : "");
+    add("Task order for " + g, p.join(">") === want, partsFor(g).join(" > "));
   });
   add("Placement test is not shown to native speakers", !ptOn("native"), "placementGroups: " + CONFIG.placementGroups.join(", "));
   add("Placement test has 60 items numbered 1–60", PT.length === 60 && PT.every((p, i) => p.id === i + 1));
